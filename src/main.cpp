@@ -7,30 +7,41 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <ModbusRTU.h>
 
 #include "version.h"
 #include "web.h"
 
 AsyncWebServer server(8080);
 WiFiManager wm;
+ModbusRTU mb;
 
 // Configuración API
 const char* API_ENDPOINT = "https://api.orion.mabcontrol.ar/api/energy";
 const int DEVICE_ID = 1;
 
+// Configuración Modbus Master
+#define SLAVE_ID 1
+#define RXD2 16
+#define TXD2 17
+#define BAUDRATE 9600
+
 // Timer para envío de datos
 unsigned long lastSendTime = 0;
-const unsigned long SEND_INTERVAL = 30000; // 30 segundos
-unsigned long startTime = 0; // Para calcular uptime
+const unsigned long SEND_INTERVAL = 5000; // 5 segundos
+unsigned long lastModbusTime = 0;
+const unsigned long MODBUS_INTERVAL = 5000; // Leer Modbus cada 5 segundos
+unsigned long startTime = 0;
 
-// Almacenamiento de logs (últimos 10 registros)
+// Almacenamiento de logs
 const int MAX_LOGS = 10;
 String logEntries[MAX_LOGS];
 int logIndex = 0;
 
-// Valores actuales de sensores (para gráficos)
-float currentUab = 0.0;
-float currentIa = 0.0;
+// Valores actuales (leídos de Modbus)
+float currentUab = 0.0, currentUbc = 0.0, currentUca = 0.0;
+float currentIa = 0.0, currentIb = 0.0, currentIc = 0.0;
+float currentPsum = 0.0, currentQsum = 0.0, currentSsum = 0.0;
 
 void addLog(String message, bool isError = false) {
   time_t now = time(nullptr);
@@ -51,91 +62,42 @@ void addLog(String message, bool isError = false) {
   logIndex = (logIndex + 1) % MAX_LOGS;
 }
 
-// =======================
-// Funciones de simulación de sensores (valores realistas variables)
-// =======================
-
-// Voltajes trifásicos (380V nominal con variación)
-float leerUab() {
-  static float baseVolt = 380.5;
-  baseVolt += random(-10, 11) / 10.0; // Variación de ±1V
-  if (baseVolt < 375.0) baseVolt = 375.0;
-  if (baseVolt > 385.0) baseVolt = 385.0;
-  return baseVolt;
+// Callback para lectura Modbus
+uint16_t res[9]; // Buffer para resultados (reg 10 al 18)
+bool cbRead(Modbus::ResultCode event, uint16_t transactionId, void* data) {
+  if (event != Modbus::EX_SUCCESS) {
+    Serial.printf("✗ Error Modbus: 0x%02X\n", event);
+    addLog("Error Modbus: " + String(event), true);
+    
+    // Resetear valores a 0 en caso de error
+    currentUab = currentUbc = currentUca = 0.0;
+    currentIa = currentIb = currentIc = 0.0;
+    currentPsum = currentQsum = currentSsum = 0.0;
+  } else {
+    // Escalar valores según el contrato del Esclavo
+    currentUab = res[0] / 10.0;
+    currentUbc = res[1] / 10.0;
+    currentUca = res[2] / 10.0;
+    
+    currentIa = res[3] / 100.0;
+    currentIb = res[4] / 100.0;
+    currentIc = res[5] / 100.0;
+    
+    currentPsum = (float)res[6];
+    currentQsum = (float)res[7];
+    currentSsum = (float)res[8];
+    
+    Serial.printf("✓ Modbus OK: Uab=%.1fV, Ia=%.2fA, P=%.0fW\n", currentUab, currentIa, currentPsum);
+  }
+  return true;
 }
 
-float leerUbc() {
-  static float baseVolt = 381.2;
-  baseVolt += random(-10, 11) / 10.0;
-  if (baseVolt < 375.0) baseVolt = 375.0;
-  if (baseVolt > 385.0) baseVolt = 385.0;
-  return baseVolt;
+void leerModbus() {
+  if (!mb.slave()) {
+    // Leer 9 registros holding empezando en el 10
+    mb.readHreg(SLAVE_ID, 10, res, 9, cbRead);
+  }
 }
-
-float leerUca() {
-  static float baseVolt = 379.8;
-  baseVolt += random(-10, 11) / 10.0;
-  if (baseVolt < 375.0) baseVolt = 375.0;
-  if (baseVolt > 385.0) baseVolt = 385.0;
-  return baseVolt;
-}
-
-// Corrientes trifásicas (12A nominal con variación)
-float leerIa() {
-  static float baseCurr = 12.3;
-  baseCurr += random(-8, 9) / 10.0; // Variación de ±0.8A
-  if (baseCurr < 10.0) baseCurr = 10.0;
-  if (baseCurr > 15.0) baseCurr = 15.0;
-  return baseCurr;
-}
-
-float leerIb() {
-  static float baseCurr = 11.9;
-  baseCurr += random(-8, 9) / 10.0;
-  if (baseCurr < 10.0) baseCurr = 10.0;
-  if (baseCurr > 15.0) baseCurr = 15.0;
-  return baseCurr;
-}
-
-float leerIc() {
-  static float baseCurr = 12.1;
-  baseCurr += random(-8, 9) / 10.0;
-  if (baseCurr < 10.0) baseCurr = 10.0;
-  if (baseCurr > 15.0) baseCurr = 15.0;
-  return baseCurr;
-}
-
-// Potencias
-float leerPsum() {
-  // Potencia activa total (7200W nominal)
-  static float basePower = 7200.5;
-  basePower += random(-50, 51) / 10.0; // Variación de ±5W
-  if (basePower < 7000.0) basePower = 7000.0;
-  if (basePower > 7500.0) basePower = 7500.0;
-  return basePower;
-}
-
-float leerQsum() {
-  // Potencia reactiva total (1300VAR nominal)
-  static float basePower = 1300.2;
-  basePower += random(-30, 31) / 10.0; // Variación de ±3VAR
-  if (basePower < 1200.0) basePower = 1200.0;
-  if (basePower > 1400.0) basePower = 1400.0;
-  return basePower;
-}
-
-float leerSsum() {
-  // Potencia aparente total (7400VA nominal)
-  static float basePower = 7400.9;
-  basePower += random(-50, 51) / 10.0; // Variación de ±5VA
-  if (basePower < 7200.0) basePower = 7200.0;
-  if (basePower > 7600.0) basePower = 7600.0;
-  return basePower;
-}
-
-// =======================
-// Función para enviar datos al API
-// =======================
 
 void enviarDatos() {
   if (WiFi.status() != WL_CONNECTED) {
@@ -143,31 +105,14 @@ void enviarDatos() {
     return;
   }
 
-  Serial.println("Iniciando conexión HTTPS...");
-  
   WiFiClientSecure *client = new WiFiClientSecure;
   if (client) {
-    client->setInsecure(); // Permite HTTPS sin verificar certificado SSL
-    client->setTimeout(15); // Timeout de 15 segundos
-    
+    client->setInsecure();
     HTTPClient http;
-    http.setTimeout(15000); // Timeout HTTP de 15 segundos
-    
-    Serial.print("Conectando a: ");
-    Serial.println(API_ENDPOINT);
-    
-    if (!http.begin(*client, API_ENDPOINT)) {
-      Serial.println("Error: No se pudo iniciar HTTPClient");
-      delete client;
-      return;
-    }
-    
+    http.begin(*client, API_ENDPOINT);
     http.addHeader("Content-Type", "application/json");
 
-    // Crear JSON con ArduinoJson
     JsonDocument doc;
-    
-    // Generar timestamp en formato ISO 8601 (hora local de Argentina)
     time_t now = time(nullptr);
     struct tm timeinfo;
     localtime_r(&now, &timeinfo);
@@ -176,212 +121,92 @@ void enviarDatos() {
     
     doc["device_id"] = DEVICE_ID;
     doc["ts"] = timestamp;
-    
-    // Leer y almacenar valores actuales
-    currentUab = leerUab();
-    currentIa = leerIa();
-    
     doc["uab"] = currentUab;
-    doc["ubc"] = leerUbc();
-    doc["uca"] = leerUca();
+    doc["ubc"] = currentUbc;
+    doc["uca"] = currentUca;
     doc["ia"] = currentIa;
-    doc["ib"] = leerIb();
-    doc["ic"] = leerIc();
-    doc["psum"] = leerPsum();
-    doc["qsum"] = leerQsum();
-    doc["ssum"] = leerSsum();
+    doc["ib"] = currentIb;
+    doc["ic"] = currentIc;
+    doc["psum"] = currentPsum;
+    doc["qsum"] = currentQsum;
+    doc["ssum"] = currentSsum;
 
     String jsonString;
     serializeJson(doc, jsonString);
-
-    Serial.println("Enviando datos al API:");
-    Serial.println(jsonString);
-
     int httpResponseCode = http.POST(jsonString);
 
     if (httpResponseCode > 0) {
-      Serial.print("✓ Respuesta HTTP: ");
-      Serial.println(httpResponseCode);
-      String response = http.getString();
-      Serial.println(response);
-      
-      // Agregar al log
-      String logMsg = "✓ Envío exitoso - HTTP " + String(httpResponseCode);
-      if (response.length() > 0 && response.length() < 50) {
-        logMsg += " - " + response;
-      }
-      addLog(logMsg, false);
+      addLog("✓ API POST: " + String(httpResponseCode), false);
     } else {
-      Serial.print("✗ Error en POST: ");
-      Serial.println(httpResponseCode);
-      Serial.print("Descripción: ");
-      Serial.println(http.errorToString(httpResponseCode));
-      
-      // Agregar al log
-      String logMsg = "✗ Error en envío - Código: " + String(httpResponseCode);
-      addLog(logMsg, true);
+      addLog("✗ API Error: " + String(httpResponseCode), true);
     }
 
     http.end();
     delete client;
-  } else {
-    Serial.println("Error: No se pudo crear WiFiClientSecure");
   }
 }
 
-// =======================
 void iniciarPortal() {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *req) {
     String html = String(CONFIG_PAGE);
-    
-    // Reemplazar placeholders
     html.replace("%FW_NAME%", FW_NAME);
     html.replace("%FW_VERSION%", FW_VERSION);
     html.replace("%IP_ADDRESS%", WiFi.localIP().toString());
     html.replace("%DEVICE_ID%", String(DEVICE_ID));
     
-    // Calcular uptime
     unsigned long uptimeSeconds = (millis() - startTime) / 1000;
-    unsigned long hours = uptimeSeconds / 3600;
-    unsigned long minutes = (uptimeSeconds % 3600) / 60;
-    unsigned long seconds = uptimeSeconds % 60;
-    String uptime = String(hours) + "h " + String(minutes) + "m " + String(seconds) + "s";
+    String uptime = String(uptimeSeconds / 3600) + "h " + String((uptimeSeconds % 3600) / 60) + "m";
     html.replace("%UPTIME%", uptime);
     
-    // Generar logs HTML
     String logsHtml = "";
-    if (logIndex == 0 && logEntries[0] == "") {
-      logsHtml = "<div class='log-entry'><span class='log-info'>No hay registros aún...</span></div>";
-    } else {
-      for (int i = 0; i < MAX_LOGS; i++) {
-        int idx = (logIndex + i) % MAX_LOGS;
-        if (logEntries[idx] != "") {
-          logsHtml += logEntries[idx];
-        }
-      }
+    for (int i = 0; i < MAX_LOGS; i++) {
+      int idx = (logIndex + i) % MAX_LOGS;
+      if (logEntries[idx] != "") logsHtml += logEntries[idx];
     }
     html.replace("%LOG_ENTRIES%", logsHtml);
-    
     req->send(200, "text/html", html);
   });
 
-  server.on("/config", HTTP_GET, [](AsyncWebServerRequest *req) {
-    req->redirect("/");
-  });
-  
-  server.on("/clear-logs", HTTP_GET, [](AsyncWebServerRequest *req) {
-    for (int i = 0; i < MAX_LOGS; i++) {
-      logEntries[i] = "";
-    }
-    logIndex = 0;
-    addLog("Logs limpiados", false);
-    req->redirect("/");
-  });
-  
   server.on("/api/data", HTTP_GET, [](AsyncWebServerRequest *req) {
-    // Endpoint JSON para datos del gráfico
-    String json = "{";
-    json += "\"uab\":" + String(currentUab, 1) + ",";
-    json += "\"ia\":" + String(currentIa, 1) + ",";
-    json += "\"timestamp\":\"" + String(millis()) + "\"";
-    json += "}";
+    String json = "{\"uab\":" + String(currentUab, 1) + ",\"ia\":" + String(currentIa, 1) + "}";
     req->send(200, "application/json", json);
-  });
-  
-  server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *req) {
-    // Endpoint JSON para uptime y logs
-    String json = "{";
-    
-    // Calcular uptime
-    unsigned long uptimeSeconds = (millis() - startTime) / 1000;
-    unsigned long hours = uptimeSeconds / 3600;
-    unsigned long minutes = (uptimeSeconds % 3600) / 60;
-    unsigned long seconds = uptimeSeconds % 60;
-    String uptime = String(hours) + "h " + String(minutes) + "m " + String(seconds) + "s";
-    
-    json += "\"uptime\":\"" + uptime + "\",";
-    json += "\"logsHtml\":\"";
-    
-    // Agregar logs como HTML escapado
-    for (int i = 0; i < MAX_LOGS; i++) {
-      int idx = (logIndex + i) % MAX_LOGS;
-      if (logEntries[idx] != "") {
-        String escapedLog = logEntries[idx];
-        escapedLog.replace("\"", "\\\"");
-        escapedLog.replace("\n", "");
-        escapedLog.replace("\r", "");
-        json += escapedLog;
-      }
-    }
-    
-    json += "\"}";
-    req->send(200, "application/json", json);
-  });
-
-  server.on("/change-wifi", HTTP_GET, [](AsyncWebServerRequest *req) {
-    req->send(200, "text/plain", "Reiniciando WiFi...");
-    delay(500);
-    wm.resetSettings();
-    ESP.restart();
   });
 
   server.begin();
 }
 
-// =======================
 void setup() {
-  startTime = millis(); // Iniciar contador de uptime
+  startTime = millis();
   Serial.begin(115200);
-  delay(1000);
-
-  Serial.println();
-  Serial.println("================================");
-  Serial.println(FW_NAME);
-  Serial.print("Version: ");
-  Serial.println(FW_VERSION);
-  Serial.println("================================");
+  
+  // Configurar Modbus Master en Serial2
+  Serial2.begin(BAUDRATE, SERIAL_8N1, RXD2, TXD2);
+  mb.begin(&Serial2);
+  mb.master();
 
   WiFi.mode(WIFI_STA);
-
-  bool conectado = wm.autoConnect("OrionEnergy-Setup");
-
-  if (!conectado) {
-    Serial.println("No se pudo conectar. Reiniciando...");
-    delay(3000);
-    ESP.restart();
-  }
-
-  Serial.println("WiFi conectado");
-  Serial.print("IP: ");
-  Serial.println(WiFi.localIP());
-
-  // Configurar NTP para obtener hora correcta
-  Serial.println("Sincronizando hora con NTP...");
-  configTime(-3 * 3600, 0, "pool.ntp.org", "time.nist.gov"); // GMT-3 (Argentina)
+  wm.autoConnect("OrionEnergy-Setup");
+  configTime(-3 * 3600, 0, "pool.ntp.org");
   
-  // Esperar a que se sincronice el tiempo
-  int retries = 0;
-  while (time(nullptr) < 1000000000 && retries < 20) {
-    delay(500);
-    Serial.print(".");
-    retries++;
-  }
-  Serial.println();
-  
-  if (time(nullptr) > 1000000000) {
-    Serial.println("Hora sincronizada correctamente");
-  } else {
-    Serial.println("Advertencia: No se pudo sincronizar la hora");
-  }
-
   iniciarPortal();
+  Serial.println("---------------------------------------");
+  Serial.print("Servidor iniciado en: http://");
+  Serial.println(WiFi.localIP());
+  Serial.println("---------------------------------------");
+  addLog("Master iniciado");
 }
 
-// =======================
 void loop() {
+  mb.task();
   unsigned long currentTime = millis();
   
-  // Enviar datos cada 30 segundos
+  // Leer Modbus cada 5 segundos
+  if (currentTime - lastModbusTime >= MODBUS_INTERVAL) {
+    leerModbus();
+    lastModbusTime = currentTime;
+  }
+
+  // Enviar a API cada 30 segundos
   if (currentTime - lastSendTime >= SEND_INTERVAL) {
     enviarDatos();
     lastSendTime = currentTime;

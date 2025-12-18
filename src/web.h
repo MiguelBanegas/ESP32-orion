@@ -172,9 +172,16 @@ const char CONFIG_PAGE[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="card">
-      <h2>📈 Gráfico en Tiempo Real - Fase A</h2>
+      <h2>⚡ Monitoreo de Tensión</h2>
       <div class="chart-container">
-        <canvas id="phaseChart"></canvas>
+        <canvas id="voltageChart"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>🔌 Monitoreo de Corriente</h2>
+      <div class="chart-container">
+        <canvas id="currentChart"></canvas>
       </div>
     </div>
 
@@ -192,66 +199,65 @@ const char CONFIG_PAGE[] PROGMEM = R"rawliteral(
   </div>
 
   <script>
-    const maxDataPoints = 20; // Mantener 20 puntos en el gráfico
+    const maxDataPoints = 30; // Mantener 30 puntos
     
-    // Configurar gráfico
-    const ctx = document.getElementById('phaseChart').getContext('2d');
-    const chart = new Chart(ctx, {
+    // Configuración común de gráficos
+    const commonOptions = {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      scales: {
+        x: { display: true, title: { display: true, text: 'Tiempo' } },
+        y: { 
+          beginAtZero: true, 
+          display: true, 
+          title: { display: true } 
+        }
+      }
+    };
+
+    // Inicializar Gráfico de Tensión
+    const vCtx = document.getElementById('voltageChart').getContext('2d');
+    const voltageChart = new Chart(vCtx, {
       type: 'line',
       data: {
         labels: [],
-        datasets: [
-          {
-            label: 'Voltaje Uab (V)',
-            data: [],
-            borderColor: '#f59e0b',
-            backgroundColor: 'rgba(245, 158, 11, 0.1)',
-            yAxisID: 'y',
-            tension: 0.4
-          },
-          {
-            label: 'Corriente Ia (A)',
-            data: [],
-            borderColor: '#3b82f6',
-            backgroundColor: 'rgba(59, 130, 246, 0.1)',
-            yAxisID: 'y1',
-            tension: 0.4
-          }
-        ]
+        datasets: [{
+          label: 'Voltaje Uab (V)',
+          data: [],
+          borderColor: '#f59e0b',
+          backgroundColor: 'rgba(245, 158, 11, 0.1)',
+          tension: 0.4
+        }]
       },
       options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: {
-          mode: 'index',
-          intersect: false,
-        },
+        ...commonOptions,
         scales: {
-          y: {
-            type: 'linear',
-            display: true,
-            position: 'left',
-            title: {
-              display: true,
-              text: 'Voltaje (V)'
-            },
-            min: 370,
-            max: 390
-          },
-          y1: {
-            type: 'linear',
-            display: true,
-            position: 'right',
-            title: {
-              display: true,
-              text: 'Corriente (A)'
-            },
-            min: 8,
-            max: 16,
-            grid: {
-              drawOnChartArea: false,
-            },
-          },
+          ...commonOptions.scales,
+          y: { ...commonOptions.scales.y, title: { ...commonOptions.scales.y.title, text: 'Voltaje (V)' } }
+        }
+      }
+    });
+
+    // Inicializar Gráfico de Corriente
+    const iCtx = document.getElementById('currentChart').getContext('2d');
+    const currentChart = new Chart(iCtx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Corriente Ia (A)',
+          data: [],
+          borderColor: '#3b82f6',
+          backgroundColor: 'rgba(59, 130, 246, 0.1)',
+          tension: 0.4
+        }]
+      },
+      options: {
+        ...commonOptions,
+        scales: {
+          ...commonOptions.scales,
+          y: { ...commonOptions.scales.y, title: { ...commonOptions.scales.y.title, text: 'Corriente (A)' } }
         }
       }
     });
@@ -264,24 +270,23 @@ const char CONFIG_PAGE[] PROGMEM = R"rawliteral(
           const now = new Date();
           const timeLabel = now.toLocaleTimeString();
           
-          chart.data.labels.push(timeLabel);
-          chart.data.datasets[0].data.push(data.uab);
-          chart.data.datasets[1].data.push(data.ia);
-          
-          // Mantener solo los últimos 20 puntos
-          if (chart.data.labels.length > maxDataPoints) {
-            chart.data.labels.shift();
-            chart.data.datasets[0].data.shift();
-            chart.data.datasets[1].data.shift();
-          }
-          
-          chart.update('none'); // Sin animación para mejor rendimiento
+          [voltageChart, currentChart].forEach((chart, idx) => {
+            const val = idx === 0 ? data.uab : data.ia;
+            chart.data.labels.push(timeLabel);
+            chart.data.datasets[0].data.push(val);
+            
+            if (chart.data.labels.length > maxDataPoints) {
+              chart.data.labels.shift();
+              chart.data.datasets[0].data.shift();
+            }
+            chart.update('none');
+          });
         })
         .catch(err => console.error('Error fetching data:', err));
     }
     
-    // Actualizar cada 30 segundos (sincronizado con envío a API)
-    setInterval(updateChart, 30000);
+    // Actualizar cada 5 segundos (sincronizado con lectura Modbus)
+    setInterval(updateChart, 5000);
     updateChart(); // Primera carga
     
     // Actualizar uptime y logs
