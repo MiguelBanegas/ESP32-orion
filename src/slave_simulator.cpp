@@ -2,190 +2,154 @@
 #include <ModbusRTU.h>
 
 // ========================================
-// CONFIGURACIÓN MODBUS SLAVE
+// CONFIGURACIÓN MODBUS SLAVE (ME631 Simulator)
 // ========================================
 
-// Pines UART2 del ESP32
 #define RXD2 16
 #define TXD2 17
-
 #define SLAVE_ID 1
 #define BAUDRATE 9600
 
 ModbusRTU mb;
 
 // ========================================
-// FUNCIONES DE SIMULACIÓN (Portadas de main.cpp)
+// VARIABLES DE SIMULACIÓN (1P2W)
 // ========================================
 
-// Variables globales para mantener el estado
-float last_v1 = 220.0, last_v2 = 220.0, last_v3 = 220.0;
-float last_i1 = 0.0, last_i2 = 0.0, last_i3 = 0.0;
+float current_ua = 220.0;
+float current_ia = 5.0;
+float current_fa = 50.0;
+float current_pfa = 0.95;
+float current_pa = 0.0;
+float current_qa = 0.0;
+float current_sa = 0.0;
+float current_utha = 1.2;
+float current_itha = 2.5;
 
-// Voltajes trifásicos (Rango 0-400V, base aprox 220V)
-float updateUab() {
-  last_v1 += (random(-20, 21) / 10.0); // Variación un poco más amplia
-  if (last_v1 < 0.0) last_v1 = 0.0;
-  if (last_v1 > 400.0) last_v1 = 400.0;
-  return last_v1;
+// Energías (UInt32)
+uint32_t current_epa = 1000;
+uint32_t current_eqa = 200;
+uint32_t current_esa = 1050;
+
+// ========================================
+// FUNCIONES AUXILIARES MODBUS (32-bit)
+// ========================================
+
+void writeFloat32(uint16_t reg, float val) {
+    uint32_t data;
+    memcpy(&data, &val, 4);
+    // Big-endian: High word first
+    mb.Hreg(reg, (uint16_t)(data >> 16));
+    mb.Hreg(reg + 1, (uint16_t)(data & 0xFFFF));
 }
 
-float updateUbc() {
-  last_v2 += (random(-20, 21) / 10.0);
-  if (last_v2 < 0.0) last_v2 = 0.0;
-  if (last_v2 > 400.0) last_v2 = 400.0;
-  return last_v2;
+void writeUInt32(uint16_t reg, uint32_t val) {
+    // Big-endian: High word first
+    mb.Hreg(reg, (uint16_t)(val >> 16));
+    mb.Hreg(reg + 1, (uint16_t)(val & 0xFFFF));
 }
 
-float updateUca() {
-  last_v3 += (random(-20, 21) / 10.0);
-  if (last_v3 < 0.0) last_v3 = 0.0;
-  if (last_v3 > 400.0) last_v3 = 400.0;
-  return last_v3;
-}
-
-// Corrientes trifásicas (Rango 0-500A)
-// Regla: Si la tensión es 0, la corriente DEBE ser 0.
-float updateIa() {
-  if (last_v1 <= 0.1) {
-    last_i1 = 0.0;
-  } else {
-    last_i1 += (random(-50, 51) / 10.0); // Variación más dinámica para el rango 500
-    if (last_i1 < 0.0) last_i1 = 0.0;
-    if (last_i1 > 500.0) last_i1 = 500.0;
-  }
-  return last_i1;
-}
-
-float updateIb() {
-  if (last_v2 <= 0.1) {
-    last_i2 = 0.0;
-  } else {
-    last_i2 += (random(-50, 51) / 10.0);
-    if (last_i2 < 0.0) last_i2 = 0.0;
-    if (last_i2 > 500.0) last_i2 = 500.0;
-  }
-  return last_i2;
-}
-
-float updateIc() {
-  if (last_v3 <= 0.1) {
-    last_i3 = 0.0;
-  } else {
-    last_i3 += (random(-50, 51) / 10.0);
-    if (last_i3 < 0.0) last_i3 = 0.0;
-    if (last_i3 > 500.0) last_i3 = 500.0;
-  }
-  return last_i3;
+void addHreg32(uint16_t reg) {
+    mb.addHreg(reg);
+    mb.addHreg(reg + 1);
 }
 
 // ========================================
-// SETUP
+// LÓGICA DE SIMULACIÓN
+// ========================================
+
+void actualizarSimulacion() {
+    // Variaciones aleatorias suaves
+    current_ua += (random(-5, 6) / 10.0);
+    if (current_ua < 180.0) current_ua = 180.0;
+    if (current_ua > 250.0) current_ua = 250.0;
+
+    current_ia += (random(-20, 21) / 100.0);
+    if (current_ia < 0.1) current_ia = 0.1;
+    if (current_ia > 100.0) current_ia = 100.0;
+
+    current_fa = 50.0 + (random(-5, 6) / 100.0);
+    current_pfa = 0.92 + (random(-2, 3) / 100.0);
+    
+    current_utha = 1.0 + (random(0, 10) / 10.0);
+    current_itha = 2.0 + (random(0, 20) / 10.0);
+
+    // Cálculos de potencia
+    current_pa = current_ua * current_ia * current_pfa / 1000.0; // kW
+    current_sa = current_ua * current_ia / 1000.0; // kVA
+    float qa_sq = (current_sa * current_sa) - (current_pa * current_pa);
+    current_qa = (qa_sq > 0) ? sqrt(qa_sq) : 0.0; // kVAR
+
+    // Simular acumulación de energía (muy simplificado)
+    static unsigned long lastEnergyUpdate = 0;
+    if (millis() - lastEnergyUpdate > 10000) { // Cada 10s
+        lastEnergyUpdate = millis();
+        current_epa += 1; 
+        current_eqa += 1;
+        current_esa += 1;
+    }
+
+    // Escribir en registros Modbus
+    writeFloat32(2147, current_ua);   // ua
+    writeFloat32(2139, current_ia);   // ia
+    writeFloat32(2022, current_fa);   // fa
+    writeFloat32(2000, current_pfa);  // pfa
+    writeFloat32(2161, current_pa);   // pa
+    writeFloat32(2169, current_qa);   // qa
+    writeFloat32(2177, current_sa);   // sa
+    writeFloat32(2113, current_utha); // utha
+    writeFloat32(2057, current_itha); // itha
+    
+    writeUInt32(4006, current_epa);   // epa
+    writeUInt32(4030, current_eqa);   // eqa
+    writeUInt32(4054, current_esa);   // esa
+
+    Serial.printf("[SIM] U=%.1fV, I=%.2fA, P=%.2fkW, F=%.2fHz\n", 
+                  current_ua, current_ia, current_pa, current_fa);
+}
+
+// ========================================
+// SETUP & LOOP
 // ========================================
 
 void setup() {
-  Serial.begin(115200);
-  delay(1000);
-  
-  Serial.println("\n================================");
-  Serial.println("ORION SLAVE SIMULATOR");
-  Serial.println("================================");
+    Serial.begin(115200);
+    delay(1000);
+    
+    Serial.println("\n================================");
+    Serial.println("ME631 SLAVE SIMULATOR (1P2W)");
+    Serial.println("================================");
 
-  // Configurar UART2
-  Serial2.begin(BAUDRATE, SERIAL_8N1, RXD2, TXD2);
-  
-  // Inicializar Modbus
-  mb.begin(&Serial2);
-  mb.slave(SLAVE_ID);
-  
-  // Configurar registros
-  // Voltajes (x10)
-  mb.addHreg(10); // Uab
-  mb.addHreg(11); // Ubc
-  mb.addHreg(12); // Uca
-  
-  // Corrientes (x100)
-  mb.addHreg(13); // Ia
-  mb.addHreg(14); // Ib
-  mb.addHreg(15); // Ic
-  
-  // Potencias (x1)
-  mb.addHreg(16); // Psum
-  mb.addHreg(17); // Qsum
-  mb.addHreg(18); // Ssum
-  
-  Serial.println("✓ Esclavo iniciado ID: " + String(SLAVE_ID));
-  Serial.println("✓ Registros 10-18 configurados");
+    Serial2.begin(BAUDRATE, SERIAL_8N1, RXD2, TXD2);
+    mb.begin(&Serial2);
+    mb.slave(SLAVE_ID);
+    
+    // Configurar registros holding (2 registros por variable de 32 bits)
+    addHreg32(2147); // ua
+    addHreg32(2139); // ia
+    addHreg32(2022); // fa
+    addHreg32(2000); // pfa
+    addHreg32(2161); // pa
+    addHreg32(2169); // qa
+    addHreg32(2177); // sa
+    addHreg32(2113); // utha
+    addHreg32(2057); // itha
+    addHreg32(4006); // epa
+    addHreg32(4030); // eqa
+    addHreg32(4054); // esa
+
+    Serial.println("✓ Esclavo iniciado ID: " + String(SLAVE_ID));
+    Serial.println("✓ Registros ME631 configurados");
 }
 
-// ========================================
-// LOOP
-// ========================================
-
 void loop() {
-  // Procesar Modbus
-  mb.task();
-  
-  static unsigned long lastUpdate = 0;
-  static int updateCounter = 0;
-  
-  // Actualizar valores simulados cada 2 segundos
-  if (millis() - lastUpdate > 2000) {
-    lastUpdate = millis();
-    updateCounter++;
+    mb.task();
     
-    // Lógica de ciclos solicitada:
-    // 1-10: Normal (~220V)
-    // 11-20: Nulo (0V)
-    // 21-30: Normal (~220V)
-    // 31-40: Máximo (400V)
-    
-    int cyclePos = updateCounter % 40;
-    if (cyclePos == 0) cyclePos = 40; // Ajuste para que el % no de 0 al final
-
-    if (cyclePos > 10 && cyclePos <= 20) {
-      if (cyclePos == 11) Serial.println("\n[CICLO] >>> Iniciando 10 registros de 0V");
-      last_v1 = last_v2 = last_v3 = 0.0;
-    } 
-    else if (cyclePos > 30 && cyclePos <= 40) {
-      if (cyclePos == 31) Serial.println("\n[CICLO] >>> Iniciando 10 registros de 400V");
-      last_v1 = last_v2 = last_v3 = 400.0;
-    } 
-    else {
-      if (cyclePos == 1 || cyclePos == 21) {
-        Serial.println("\n[CICLO] >>> Iniciando 10 registros de valor NORMAL (~220V)");
-        // Reset a base 220 antes de empezar a variar
-        last_v1 = 220.0; last_v2 = 220.0; last_v3 = 220.0;
-      }
-      updateUab(); 
-      updateUbc(); 
-      updateUca();
+    static unsigned long lastUpdate = 0;
+    if (millis() - lastUpdate > 2000) {
+        lastUpdate = millis();
+        actualizarSimulacion();
     }
-
-    // Actualizar registros Modbus con los valores calculados/forzados
-    mb.Hreg(10, (uint16_t)(last_v1 * 10));
-    mb.Hreg(11, (uint16_t)(last_v2 * 10));
-    mb.Hreg(12, (uint16_t)(last_v3 * 10));
     
-    // Las corrientes dependen de la tensión (si v=0, i=0)
-    mb.Hreg(13, (uint16_t)(updateIa() * 100));
-    mb.Hreg(14, (uint16_t)(updateIb() * 100));
-    mb.Hreg(15, (uint16_t)(updateIc() * 100));
-    
-    // Calcular Potencias (x1)
-    float vAvg = (last_v1 + last_v2 + last_v3) / 3.0;
-    float iAvg = (last_i1 + last_i2 + last_i3) / 3.0;
-    float sSum = 1.732 * vAvg * iAvg;
-    float pSum = sSum * 0.92;
-    float qSum = sqrt(sSum * sSum - pSum * pSum);
-    
-    mb.Hreg(16, (uint16_t)pSum);
-    mb.Hreg(17, (uint16_t)qSum);
-    mb.Hreg(18, (uint16_t)sSum);
-    
-    Serial.printf("[%lu] #%d Vavg=%.1fV, Iavg=%.2fA -> P=%.0fW\n", 
-                  millis(), updateCounter, vAvg, iAvg, pSum);
-  }
-  
-  yield();
+    yield();
 }
